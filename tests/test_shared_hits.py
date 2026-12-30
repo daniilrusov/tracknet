@@ -4,6 +4,7 @@ import torch
 
 from scripts.benchmark_straw_inference import score_event
 from scripts.compare_shared_hits import compare
+from scripts.count_shared_hits import summarize
 from scripts.preprocess_straw_events import encode_event
 from scripts.shared_hits import convert, merge_hits, truth_rows
 from scripts.sweep_event_thresholds import evaluate
@@ -24,6 +25,10 @@ def test_event_boundaries_and_multiple_owners(tmp_path):
     source, dest = tmp_path / "raw.tsv", tmp_path / "hits.tsv"
     raw = crossings()
     raw.to_csv(source, sep="\t", index=False)
+    stats = summarize(source, split=True, chunk_size=4)
+    assert stats["all"] == stats["train"] + stats["validation"]
+    assert stats["all"]["owners_3"] == stats["all"]["affected_tracks"] == 6
+    assert stats["all"]["station_2"] == stats["all"]["affected_events"] == 2
     assert convert(source, dest, chunk_size=4) == 18
     measured = pd.read_csv(dest, sep="\t")
     hits, index = merge_hits(raw)
