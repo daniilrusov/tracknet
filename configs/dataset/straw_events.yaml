@@ -1,0 +1,5 @@
+_target_: src.tracknet.data.events.StrawEventsDataset
+cache_dir: ${user_settings.project_path}/outputs/drift_sim_v4_events_cache
+batch_size: ${training.batch_size}
+seed: ${training.seed}
+shuffle: ${training.shuffle}

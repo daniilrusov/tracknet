@@ -1,0 +1,10 @@
+_target_: src.tracknet.event_training.EventTrackNETModule
+hidden_features: 256
+num_layers: 2
+width: 128
+num_heads: 4
+continuous_feature_center: [0.0, 0.0, 1320.0, 2.5]
+learning_rate: 0.0003
+positive_weight: 1.0
+negative_weight: 0.25
+threshold: 0.5

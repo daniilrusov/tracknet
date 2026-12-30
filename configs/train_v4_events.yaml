@@ -1,0 +1,18 @@
+defaults:
+  - train_v3_1m
+  - override dataset: straw_events
+  - override model: event_model
+  - _self_
+
+experiment:
+  name: straw_tracknet_v4_events
+
+training:
+  # Number of complete events, not tracks.
+  batch_size: 256
+  num_workers: 4
+  max_epochs: 100
+
+hydra:
+  run:
+    dir: outputs/${experiment.name}/${now:%Y-%m-%d}/${now:%H-%M-%S}

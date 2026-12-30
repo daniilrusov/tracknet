@@ -5,17 +5,19 @@ from .model import StrawTrackNET
 from .straw_geometry import V3_TUBE_COUNTS
 
 
-_MIN_CANDIDATE_HITS = 5
-
-
 class StrawTrackNETInference:
     """Build track candidates from the hits of one DriftSim V3 event."""
 
-    def __init__(self, model: StrawTrackNET, batch_size: int = 512):
-        if batch_size < 1:
-            raise ValueError("batch_size must be positive.")
+    def __init__(self, model: StrawTrackNET, batch_size: int = 512, *,
+                 top_k: int = 5, min_hits: int = 5):
+        if batch_size < 1 or top_k < 1:
+            raise ValueError("batch_size and top_k must be positive.")
+        if not 2 <= min_hits <= len(V3_TUBE_COUNTS):
+            raise ValueError("min_hits must be between 2 and 8.")
         self.model = model.eval()
         self.batch_size = batch_size
+        self.top_k = top_k
+        self.min_hits = min_hits
 
     @torch.inference_mode()
     def __call__(self, event: pd.DataFrame) -> list[list[int]]:
@@ -23,8 +25,8 @@ class StrawTrackNETInference:
 
         The event needs x0, y0, z0, dr, station and tube_class_id columns.
         Each path starts on stations 1 and 2. On the next station, each hit
-        whose tube appears in the model's global top ten starts a branch.
-        A path ends when it has no match. Only paths with at least five
+        whose tube appears in the model's global top K starts a branch.
+        A path ends when it has no match. Only paths with at least min_hits
         hits are returned, including the two seed hits in that count.
         """
         if event.empty:
@@ -64,10 +66,10 @@ class StrawTrackNETInference:
             for batch in active.split(self.batch_size):
                 lengths = [candidate_length] * batch.size(0)
                 logits = self.model(features[batch], lengths)["tube_logits_t1"][:, -1]
-                top_tubes = logits.topk(min(10, logits.size(-1)), dim=-1).indices
+                top_tubes = logits.topk(min(self.top_k, logits.size(-1)), dim=-1).indices
                 matches = (top_tubes[:, :, None] == hit_tubes).any(dim=1)
 
-                if candidate_length >= _MIN_CANDIDATE_HITS:
+                if candidate_length >= self.min_hits:
                     completed.extend(batch[~matches.any(dim=1)].tolist())
                 parents, matched_hits = matches.nonzero(as_tuple=True)
                 next_candidates.append(
@@ -76,6 +78,6 @@ class StrawTrackNETInference:
 
             active = torch.cat(next_candidates, dim=0)
 
-        if active.size(1) >= _MIN_CANDIDATE_HITS:
+        if active.size(1) >= self.min_hits:
             completed.extend(active.tolist())
         return completed
