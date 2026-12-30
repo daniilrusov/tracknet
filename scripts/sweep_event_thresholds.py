@@ -13,7 +13,7 @@ from tqdm import tqdm
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.tracknet.data.events import HIT_COLUMNS
+from src.tracknet.data.events import HIT_COLUMNS, StrawEventsDataset
 from src.tracknet.event_training import EventTrackNETModule
 from src.tracknet.straw_geometry import V3_TUBE_COUNTS
 
@@ -114,9 +114,24 @@ def evaluate(model, frame, thresholds, batch_size, min_hits, device):
     })
 
 
+def validation_frame(cache):
+    """Read only the measured inputs and labels, never the teacher-forced paths."""
+    parts = []
+    for batch in StrawEventsDataset(cache, 8192, split="validation"):
+        hits = batch["hits"].numpy()
+        valid = hits[..., 4] != 0
+        part = pd.DataFrame(hits[valid], columns=HIT_COLUMNS)
+        part["ev_id"] = np.repeat(batch["event_ids"].numpy(), valid.sum(axis=1))
+        part["tr_id"] = batch["track_ids"].numpy()[valid]
+        parts.append(part)
+    return pd.concat(parts, ignore_index=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--data", type=Path)
+    source.add_argument("--validation-cache", type=Path)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--batch-size", type=int, default=256)
@@ -128,12 +143,16 @@ def main():
     args.output_dir.mkdir(parents=True, exist_ok=True)
     model = EventTrackNETModule.load_from_checkpoint(args.checkpoint, map_location="cpu")
     model.to(args.device).eval()
-    frame = pd.read_csv(args.data, sep="\t", usecols=["ev_id", "tr_id", *HIT_COLUMNS])
+    if args.validation_cache:
+        frame = validation_frame(args.validation_cache)
+    else:
+        frame = pd.read_csv(args.data, sep="\t", usecols=["ev_id", "tr_id", *HIT_COLUMNS])
     thresholds = np.r_[1e-6, 1e-5, 1e-4, 0.0005, np.arange(1, 1000) / 1000]
     result = evaluate(model, frame, thresholds, args.batch_size, args.min_hits, args.device)
     result.to_csv(args.output_dir / "precision_recall.csv", index=False)
     summary = {
-        "data": str(args.data.resolve()), "checkpoint": str(args.checkpoint.resolve()),
+        "data": str((args.data or args.validation_cache / "validation").resolve()),
+        "checkpoint": str(args.checkpoint.resolve()),
         "events": int(frame.ev_id.nunique()), "hits": len(frame), "min_hits": args.min_hits,
         "thresholds": len(result), "batch_size": args.batch_size, "device": args.device,
     }
