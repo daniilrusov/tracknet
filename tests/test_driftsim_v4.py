@@ -4,7 +4,7 @@ import random
 import sys
 import tempfile
 import unittest
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -20,29 +20,42 @@ import driftsim_v4
 
 
 class DriftSimV4Tests(unittest.TestCase):
-    def test_full_misses_are_retried_before_applying_hit_efficiency(self):
+    def test_short_tracks_are_retried_at_same_vertex_and_four_hits_are_kept(self):
         config = driftsim_v4.default_config()
         config["events"] = 1
         geometry = driftsim_v3.build_detector_geometry(config["detector"])
         miss = (100.0, 0.0, math.cos(math.pi / 4))
-        partial = (200.0, 0.0, math.cos(math.atan(0.6)))
+        three = (150.0, 0.0, math.cos(math.atan(0.58)))
+        four = (200.0, 0.0, math.cos(math.atan(0.57)))
         through = (300.0, 0.0, 1.0)
-        draws = (0.0, 0.0, 2.0, *miss, *partial, *miss, *through)
-        expected = [(0, 1), (0, 2)] + [(1, station) for station in range(1, 9)]
+        rng = Mock(spec=random.Random)
+        rng.uniform.side_effect = (0.0, 0.0, 2.0, *miss, *three, *four, *through)
+        rows = list(driftsim_v3.iter_rows(config, geometry, rng, resample_misses=True))
+        self.assertEqual(
+            [(r["tr_id"], r["pt"], r["station"]) for r in rows],
+            [(0, 200.0, s) for s in range(1, 5)] + [(1, 300.0, s) for s in range(1, 9)],
+        )
 
-        for efficiency in (1.0, 0.0):
-            with self.subTest(efficiency=efficiency):
-                config["simulation"]["efficiency"] = efficiency
-                rng = Mock(spec=random.Random)
-                rng.uniform.side_effect = draws
-                rng.random.return_value = 0.5
-                rows = list(driftsim_v3.iter_rows(config, geometry, rng, resample_misses=True))
+    def test_minimum_counts_recorded_hits_after_efficiency(self):
+        config = driftsim_v4.default_config()
+        config["events"] = 1
+        config["simulation"]["efficiency"] = 0.5
+        geometry = driftsim_v3.build_detector_geometry(config["detector"])
+        rng = Mock(spec=random.Random)
+        rng.uniform.side_effect = (0.0, 0.0, 1.0, 100.0, 0.0, 1.0, 200.0, 0.0, 1.0)
+        rng.random.side_effect = [0.1] * 3 + [0.9] * 5 + [0.9, 0.1] * 4
+        rows = list(driftsim_v3.iter_rows(config, geometry, rng, resample_misses=True))
+        self.assertEqual([(r["pt"], r["station"]) for r in rows],
+                         [(200.0, s) for s in (2, 4, 6, 8)])
 
-                self.assertEqual(rng.uniform.call_count, len(draws))
-                self.assertEqual(
-                    [(row["tr_id"], row["station"]) for row in rows],
-                    expected if efficiency == 1.0 else [],
-                )
+    def test_impossible_minimum_fails_without_retrying(self):
+        config = driftsim_v4.default_config()
+        geometry = driftsim_v3.build_detector_geometry(config["detector"])
+        for efficiency, minimum in ((0.0, 4), (1.0, 9)):
+            with self.subTest(efficiency=efficiency, minimum=minimum):
+                config["simulation"].update(efficiency=efficiency, min_hits_per_track=minimum)
+                with self.assertRaisesRegex(ValueError, "min_hits_per_track"):
+                    list(driftsim_v3.iter_rows(config, geometry, random.Random(42), resample_misses=True))
 
     def test_v4_entry_point_writes_requested_multiplicity_and_geometry(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -58,18 +71,22 @@ class DriftSimV4Tests(unittest.TestCase):
 
             metadata = yaml.safe_load((output / "metadata.yaml").read_text(encoding="utf-8"))
             self.assertEqual(metadata["generator_version"], 4)
+            self.assertEqual(metadata["min_hits_per_track"], 4)
             self.assertEqual(metadata["schema_version"], 3)
             stations = metadata["detector"]["stations"]
             np.testing.assert_array_equal(
                 [station["z_mm"] for station in stations], np.linspace(1200.0, 1440.0, 8)
             )
             tracks = defaultdict(set)
+            lengths = Counter()
             with (output / "output.tsv").open(newline="", encoding="utf-8") as stream:
                 for row in csv.DictReader(stream, delimiter="\t"):
                     tracks[int(row["ev_id"])].add(int(row["tr_id"]))
+                    lengths[row["ev_id"], row["tr_id"]] += 1
                     self.assertEqual(float(row["z"]), stations[int(row["station"]) - 1]["z_mm"])
                     self.assertEqual(row["z"], row["z0"])
             self.assertEqual(tracks, {event_id: set(range(5)) for event_id in range(20)})
+            self.assertGreaterEqual(min(lengths.values()), 4)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ def default_config() -> dict:
     config["generator_version"] = GENERATOR_VERSION
     config["output_dir"] = "outputs/drift_sim_v4"
     config["detector"].update(z_min_mm=1200.0, z_max_mm=1440.0)
+    config["simulation"]["min_hits_per_track"] = 4
     return config
 
 

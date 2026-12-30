@@ -14,7 +14,8 @@ V1 and V2 generators are retained unchanged for reproducibility of existing
 datasets and checkpoints.
 
 DriftSim V4 places the eight endcap stations at `z = 1200–1440 mm`. It
-resamples tracks that miss every active station from the same event vertex
+requires at least four recorded hits per track by default, after applying
+detector efficiency. It resamples shorter tracks at the same event vertex
 until the requested track count is reached. V4 uses the existing TSV schema
 (`schema_version: 3`) and records `generator_version: 4` in `metadata.yaml`.
 

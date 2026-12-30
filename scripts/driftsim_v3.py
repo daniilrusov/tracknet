@@ -268,6 +268,16 @@ def normalize_config(config: dict, args: argparse.Namespace) -> dict:
     return config
 
 
+def minimum_track_hits(config: dict, geometry: DetectorGeometry) -> int:
+    simulation = config["simulation"]
+    minimum = simulation.get("min_hits_per_track", 0)
+    if type(minimum) is not int or not 0 <= minimum <= len(geometry.planes):
+        raise ValueError("simulation.min_hits_per_track must be an integer within the plane count.")
+    if minimum and float(simulation["efficiency"]) <= 0:
+        raise ValueError("Positive hit efficiency is required for a nonzero min_hits_per_track.")
+    return minimum
+
+
 def iter_rows(
     config: dict,
     geometry: DetectorGeometry,
@@ -284,6 +294,7 @@ def iter_rows(
     pt_min = float(simulation["pt_min_mev"])
     pt_max = float(simulation["pt_max_mev"])
     phi_max = float(simulation["phi_max_rad"])
+    min_hits = minimum_track_hits(config, geometry)
 
     generator_version = config.get("generator_version", 3)
     progress = tqdm(range(config["events"]), desc=f"Generating v{generator_version} events")
@@ -293,12 +304,20 @@ def iter_rows(
         track_count = int(rng.uniform(min_tracks, max_tracks))
 
         track_id = 0
+        attempts = 0
         while track_id < track_count:
+            attempts += 1
+            if attempts > 100_000:
+                raise RuntimeError(
+                    f"Could not generate event {event_id}, track {track_id} after 100000 "
+                    "attempts. Check detector geometry and hit efficiency."
+                )
             pt = rng.uniform(pt_min, pt_max)
             phi = rng.uniform(0.0, phi_max)
             theta = math.acos(rng.uniform(0.0, 1.0))
             charge = 0
             intersects_endcap = False
+            hits = []
 
             for plane in geometry.planes:
                 x, y, z = line_extrapolate_to_z(
@@ -309,7 +328,12 @@ def iter_rows(
                 intersects_endcap = True
                 if efficiency < 1.0 and rng.random() >= efficiency:
                     continue
+                hits.append((plane, x, y, z))
 
+            if len(hits) < min_hits or (resample_misses and not intersects_endcap):
+                continue
+
+            for plane, x, y, z in hits:
                 measurement = plane.measurement(x, y)
                 yield {
                     "schema_version": SCHEMA_VERSION,
@@ -336,8 +360,8 @@ def iter_rows(
                     "charge": charge,
                 }
 
-            if intersects_endcap or not resample_misses:
-                track_id += 1
+            track_id += 1
+            attempts = 0
 
 
 def write_data(
@@ -347,6 +371,7 @@ def write_data(
     *,
     resample_misses: bool = False,
 ) -> int:
+    minimum_track_hits(config, geometry)  # Validate before opening an existing TSV for writing.
     rng = random.Random(config["seed"])
     row_count = 0
     with path.open("w", encoding="utf-8", newline="") as stream:
@@ -396,6 +421,8 @@ def metadata(config: dict, geometry: DetectorGeometry, data_path: Path, row_coun
     }
     if "generator_version" in config:
         result["generator_version"] = config["generator_version"]
+    if "min_hits_per_track" in config["simulation"]:
+        result["min_hits_per_track"] = config["simulation"]["min_hits_per_track"]
     return result
 
 
