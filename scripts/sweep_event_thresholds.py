@@ -1,0 +1,149 @@
+"""Track-level PR sweep for greedy, independent single-anchor attention paths."""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+from tqdm import tqdm
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from src.tracknet.data.events import HIT_COLUMNS
+from src.tracknet.event_training import EventTrackNETModule
+from src.tracknet.straw_geometry import V3_TUBE_COUNTS
+
+
+@torch.inference_mode()
+def rollout(model, hits, anchors):
+    """Return row indices and step probabilities [B,A,8], before thresholding.
+
+    A threshold only stops a path. Until then its sequence of argmax choices
+    is independent of the threshold and of all other active candidates.
+    """
+    local, memory = model.encode_event(hits)
+    scores = model.selector.start_tracks(memory, anchors)
+    rows = [anchors.clamp_min(0)]
+    probs = [(anchors >= 0).float()]
+    batch = torch.arange(len(hits), device=hits.device)[:, None]
+    state = None
+    for station in range(2, len(V3_TUBE_COUNTS) + 1):
+        mask = hits[:, None, :, 4] == station
+        best, row = scores.masked_fill(~mask, -torch.inf).max(-1)
+        probs.append(best.float().sigmoid())
+        rows.append(row)
+        if station == len(V3_TUBE_COUNTS):
+            break
+        current = local[batch, row]
+        if state is None:
+            inputs = torch.stack([local[batch, rows[0]], current], dim=2)
+        else:
+            inputs = current.unsqueeze(2)
+        hidden, state = model.backbone.rnn(inputs.flatten(0, 1), state)
+        scores = model.selector(memory, hidden[:, -1].unflatten(0, anchors.shape))
+    return torch.stack(rows, -1).cpu().numpy(), torch.stack(probs, -1).cpu().numpy()
+
+
+def count_thresholds(ids, rows, probs, thresholds, min_hits):
+    """Count surviving candidates and exact matches for every threshold.
+
+    A track of length L matches only when we reach its last true hit AND
+    do not append a spurious hit at L+1. Distinct anchors imply unique paths.
+    """
+    bottleneck = np.minimum.accumulate(probs, axis=-1)
+    selected = ids[np.arange(len(ids))[:, None, None], rows]
+    anchor = selected[..., 0]
+    length = (ids[:, None, :] == anchor[..., None]).sum(-1)
+    same_track = (selected == anchor[..., None]).cumprod(-1).sum(-1)
+    possible = (anchor >= 0) & (length >= min_hits) & (same_track >= length)
+    # A missing station has score zero. A sentinel also stops every path at 8.
+    scores = np.pad(bottleneck[possible], ((0, 0), (0, 1)))
+    last = length[possible] - 1
+    index = np.arange(len(last))
+
+    def survivors(values):
+        return values.size - np.searchsorted(np.sort(values.ravel()), thresholds, side="left")
+
+    candidates = survivors(bottleneck[..., min_hits - 1])
+    matches = survivors(scores[index, last]) - survivors(scores[index, last + 1])
+    return candidates, matches
+
+
+def evaluate(model, frame, thresholds, batch_size, min_hits, device):
+    event = frame.ev_id.to_numpy()
+    if not len(event) or np.any(event[1:] < event[:-1]):
+        raise ValueError("Expected nonempty test data in increasing ev_id order.")
+    features = frame[HIT_COLUMNS].to_numpy(dtype=np.float32)
+    ids = frame.tr_id.to_numpy(dtype=np.int64)
+    truth_sizes = frame.loc[ids >= 0].groupby(["ev_id", "tr_id"]).size()
+    truth = int((truth_sizes >= min_hits).sum())
+    if not truth:
+        raise ValueError("No eligible truth tracks.")
+    offsets = np.r_[0, np.flatnonzero(event[1:] != event[:-1]) + 1, len(event)]
+    counts = np.zeros((2, len(thresholds)), dtype=np.int64)
+    for first in tqdm(range(0, len(offsets) - 1, batch_size), unit="batch"):
+        bounds = offsets[first:first + batch_size + 1]
+        lengths = np.diff(bounds)
+        positions = np.arange(lengths.max())
+        valid = positions < lengths[:, None]
+        indices = np.where(valid, bounds[:-1, None] + positions, 0)
+        x = features[indices]
+        x[~valid] = 0
+        starts = x[..., 4] == 1
+        width = starts.sum(1).max()
+        if not width:
+            continue
+        # Preserve input order so tied scores select the same hit as single-event inference.
+        anchors = np.argsort(~starts, axis=1, kind="stable")[:, :width]
+        anchors[np.arange(width) >= starts.sum(1)[:, None]] = -1
+        rows, probs = rollout(model, torch.as_tensor(x, device=device),
+                              torch.as_tensor(anchors, dtype=torch.long, device=device))
+        labels = np.where(valid, ids[indices], -1)
+        counts += count_thresholds(labels, rows, probs, thresholds.astype(np.float32), min_hits)
+    candidates, matches = counts
+    return pd.DataFrame({
+        "threshold": thresholds, "truth_tracks": truth, "candidates": candidates,
+        "exact_matches": matches, "false_positives": candidates - matches,
+        "false_negatives": truth - matches,
+        "precision": matches / np.where(candidates, candidates, np.nan),
+        "recall": matches / truth, "f1": 2 * matches / (truth + candidates),
+    })
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data", type=Path, required=True)
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--batch-size", type=int, default=256)
+    parser.add_argument("--min-hits", type=int, choices=range(2, 9), default=5)
+    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    args = parser.parse_args()
+    if args.batch_size < 1:
+        parser.error("--batch-size must be positive.")
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    model = EventTrackNETModule.load_from_checkpoint(args.checkpoint, map_location="cpu")
+    model.to(args.device).eval()
+    frame = pd.read_csv(args.data, sep="\t", usecols=["ev_id", "tr_id", *HIT_COLUMNS])
+    thresholds = np.r_[1e-6, 1e-5, 1e-4, 0.0005, np.arange(1, 1000) / 1000]
+    result = evaluate(model, frame, thresholds, args.batch_size, args.min_hits, args.device)
+    result.to_csv(args.output_dir / "precision_recall.csv", index=False)
+    summary = {
+        "data": str(args.data.resolve()), "checkpoint": str(args.checkpoint.resolve()),
+        "events": int(frame.ev_id.nunique()), "hits": len(frame), "min_hits": args.min_hits,
+        "thresholds": len(result), "batch_size": args.batch_size, "device": args.device,
+    }
+    for key, i in (("default", result.index[result.threshold == 0.5][0]),
+                   ("max_f1", result.f1.idxmax()), ("max_recall", result.recall.idxmax())):
+        summary[key] = json.loads(result.loc[[i]].to_json(orient="records"))[0]
+    report = json.dumps(summary, indent=2, allow_nan=False)
+    (args.output_dir / "summary.json").write_text(report + "\n", encoding="utf-8")
+    print(report)
+
+
+if __name__ == "__main__":
+    main()
