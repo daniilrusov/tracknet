@@ -62,7 +62,8 @@ class EventTrackNETModule(pl.LightningModule):
 
     def encode_event(self, hits):
         local = self.backbone.encode_inputs(hits)
-        return local, self.selector.encode_event(local, hits[..., 4] != 0)
+        stations = hits[..., 4]
+        return local, self.selector.encode_event(local, stations != 0, stations=stations)
 
     def forward(self, hits, anchors):
         """Initial mask logits [events, anchors, hits] without truth input."""

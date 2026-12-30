@@ -1,4 +1,4 @@
-"""Compare row scoring, tube rescoring and inference on averaged V4 measurements."""
+"""Compare row scoring, tube rescoring and inference on minimum-drift V4 measurements."""
 import argparse
 import json
 from pathlib import Path
@@ -110,15 +110,15 @@ def compare(model, frame, batch_size, device, threshold):
     report["original"] = exact_counts(eligible, old)
     report["rescored"] = exact_counts(tubes, lookup[old])
     # Diagnostic control only. Change dr while preserving row multiplicities.
-    averaged = frame.assign(dr=hits.dr.to_numpy()[mapping])
-    repeated, repeated_scores = predict_paths(model, averaged, batch_size, device)
+    min_dr = frame.assign(dr=hits.dr.to_numpy()[mapping])
+    repeated, repeated_scores = predict_paths(model, min_dr, batch_size, device)
     same_dr = lookup[selected(repeated, repeated_scores, threshold)]
-    report["mean_dr_only"] = exact_counts(tubes, same_dr)
+    report["min_dr_only"] = exact_counts(tubes, same_dr)
     paths, scores = predict_paths(model, hits, batch_size, device)
     merged = selected(paths, scores, threshold)
     report["merged"] = exact_counts(tubes, merged)
     report["by_context"] = context_recall(
-        tubes, dict(rescored=lookup[old], mean_dr_only=same_dr, merged=merged),
+        tubes, dict(rescored=lookup[old], min_dr_only=same_dr, merged=merged),
         shared, hits.ev_id.to_numpy())
     report["merged_at_half"] = exact_counts(tubes, selected(paths, scores, .5))
     report.update(analyze(hits, tubes, paths, scores, threshold))

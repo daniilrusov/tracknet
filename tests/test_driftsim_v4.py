@@ -71,6 +71,7 @@ class DriftSimV4Tests(unittest.TestCase):
 
             metadata = yaml.safe_load((output / "metadata.yaml").read_text(encoding="utf-8"))
             self.assertEqual(metadata["generator_version"], 4)
+            self.assertEqual(metadata["measurements"]["dr"], "min")
             self.assertEqual(metadata["min_hits_per_track"], 4)
             self.assertEqual(metadata["schema_version"], 3)
             stations = metadata["detector"]["stations"]

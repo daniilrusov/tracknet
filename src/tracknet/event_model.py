@@ -51,7 +51,7 @@ class EventHitSelector(nn.Module):
     def _heads(self, x: Tensor) -> Tensor:
         return x.unflatten(-1, (self.num_heads, -1)).transpose(1, 2)
 
-    def encode_event(self, hits: Tensor, valid: Tensor) -> EventMemory:
+    def encode_event(self, hits: Tensor, valid: Tensor, *, stations: Tensor | None = None) -> EventMemory:
         """Encode [B, N, hit_features] once per event, before branching.
 
         valid[b, i] is True for a real hit. Rebuild after each optimizer step.
@@ -61,7 +61,15 @@ class EventHitSelector(nn.Module):
         if not valid.any(dim=1).all():
             raise ValueError("Each event must have at least one real hit.")
         x = self.embed(hits.masked_fill(~valid[..., None], 0))
-        encoded = self.encoder(x, src_key_padding_mask=~valid)
+        if stations is None:
+            encoded = self.encoder(x, src_key_padding_mask=~valid)
+        else:
+            # Older caches and caller-provided events can use arbitrary row order.
+            # Keep padding last and restore indices before looking up anchors or labels.
+            order = stations.masked_fill(~valid, 9).argsort(dim=1, stable=True)
+            rows = order.unsqueeze(-1).expand_as(x)
+            ordered = self.encoder(x.gather(1, rows), src_key_padding_mask=~valid.gather(1, order))
+            encoded = torch.empty_like(ordered).scatter_(1, rows, ordered)
         keys, values = self.key_value(encoded).chunk(2, dim=-1)
         scores = self.hit_head(encoded)
         return EventMemory(

@@ -47,8 +47,13 @@ values and hit classifier features.
 
 V4 writes per-track intersections to `output.tsv` for the original GRU and
 measured hits to `measurements/hits.tsv` for event models. Each event has
-one measurement per `tube_class_id`. Its `dr` is the arithmetic mean over
-all crossings. The comma-separated `tr_ids` are truth labels only.
+one measurement per `tube_class_id`. Its `dr` is the minimum over all crossings.
+Measurements are ordered by station and then by tube number within each event.
+All tracks sharing that tube reference the same event-local hit index.
+Self-attention processes stations in ascending order without row position embeddings.
+For older caches and unsorted inputs, the encoder restores the input row indices
+after self-attention so that track histories and predictions stay aligned.
+The comma-separated `tr_ids` are truth labels only.
 Shared prefixes are supervised once with the union of their valid continuations.
 Once a prefix distinguishes the tracks, only that track's hits are positive.
 The greedy decoder still starts at most one path per first-station hit.

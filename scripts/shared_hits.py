@@ -8,23 +8,30 @@ import pandas as pd
 
 
 KEY = ["ev_id", "tube_class_id"]
+HIT_ORDER = ["ev_id", "station", "tube_class_id"]
 MEASUREMENTS = [*KEY, "station", "plane", "wireid", "local_tube_id", "x0", "y0", "z0", "dr"]
 
 
 def merge_hits(frame):
-    """Return hit table and positional intersection -> hit mapping, in first-seen order."""
+    """Return station-ordered hits and the final hit position of each crossing."""
     groups = frame.groupby(KEY, sort=False)
     index = groups.ngroup().to_numpy()
     first = ~frame.duplicated(KEY).to_numpy()
     hits = frame.loc[first, MEASUREMENTS].reset_index(drop=True)
-    hits["dr"] = groups.dr.mean().to_numpy()
+    # A closer crossing only updates the measurement of the existing tube.
+    hits["dr"] = groups.dr.min().to_numpy()
     hits["tr_ids"] = frame.tr_id.to_numpy()[first].astype(str)
     duplicate = frame.duplicated(KEY, keep=False).to_numpy()
     if duplicate.any():
         shared = frame.loc[duplicate, "tr_id"].astype(str)
         owners = shared.groupby(index[duplicate], sort=False).agg(",".join)
         hits.loc[owners.index, "tr_ids"] = owners
-    return hits, index
+    hits.sort_values(HIT_ORDER, inplace=True)
+    # The group numbers still refer to first-seen order. Invert the permutation
+    # so every crossing, including later owners, points to the sorted hit.
+    positions = np.empty(len(hits), dtype=np.int64)
+    positions[hits.index.to_numpy()] = np.arange(len(hits))
+    return hits.reset_index(drop=True), positions[index]
 
 
 def truth_rows(event):

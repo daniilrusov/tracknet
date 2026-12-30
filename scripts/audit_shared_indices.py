@@ -26,8 +26,9 @@ def validate(raw, hits):
     for col in ("station", "x0", "y0", "z0"):
         np.testing.assert_allclose(raw[col], hits[col].to_numpy()[indices], rtol=0, atol=1e-10)
     n = np.bincount(indices)
-    means = np.bincount(indices, weights=raw.dr) / n
-    np.testing.assert_allclose(means, hits.dr, rtol=0, atol=1e-10)
+    minima = np.full(len(hits), np.inf)
+    np.minimum.at(minima, indices, raw.dr.to_numpy())
+    np.testing.assert_allclose(minima, hits.dr, rtol=0, atol=1e-10)
     single = n[indices] == 1
     owners = hits.tr_ids.astype(str).to_numpy()
     np.testing.assert_array_equal(owners[indices[single]].astype(int), raw.tr_id.to_numpy()[single])
@@ -67,7 +68,7 @@ def audit(model, raw, hits, threshold, device, samples=100):
     mask = raw.ev_id.isin(events).to_numpy()
     shared = n[indices[mask]] > 1
     raw = raw[mask].reset_index(drop=True)
-    averaged = raw.assign(dr=hits.dr.to_numpy()[indices[mask]])
+    min_dr = raw.assign(dr=hits.dr.to_numpy()[indices[mask]])
     hits = hits[hits.ev_id.isin(events)].reset_index(drop=True)
     # Only untouched tracks. Their anchors are unique, even when two other
     # tracks in the event share their first hit.
@@ -78,10 +79,10 @@ def audit(model, raw, hits, threshold, device, samples=100):
     anchor = pd.MultiIndex.from_arrays([target.index.get_level_values(0), target[1]])
     assert anchor.is_unique
     by_event = target.groupby(level=0).indices
-    masked = averaged.copy()
+    masked = min_dr.copy()
     masked.loc[raw.duplicated(["ev_id", "tube_class_id"]), HIT_COLUMNS] = 0
     shuffled = hits.sample(frac=1, random_state=42).sort_values("ev_id", kind="stable")
-    variants = dict(original=raw, mean=averaged, masked=masked, merged=hits, shuffled=shuffled)
+    variants = dict(original=raw, min_dr=min_dr, masked=masked, merged=hits, shuffled=shuffled)
     result = dict(single_pair_events=len(events), neighbors=len(target), threshold=threshold,
                   neighbor_events=int(target.index.get_level_values(0).nunique()))
     paths, correct = {}, {}

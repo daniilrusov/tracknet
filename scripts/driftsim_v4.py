@@ -36,7 +36,8 @@ def main() -> None:
     path = root / config["metadata_filename"]
     metadata = yaml.safe_load(path.read_text(encoding="utf-8"))
     metadata["measurements"] = dict(file="measurements/hits.tsv", rows=count,
-                                    key=shared_hits.KEY, dr="mean", owners="tr_ids")
+                                    key=shared_hits.KEY, dr="min", owners="tr_ids",
+                                    order=shared_hits.HIT_ORDER)
     driftsim_v3.save_yaml(path, metadata)
     print(f"Measured hits: {count} in {measured}")
 
