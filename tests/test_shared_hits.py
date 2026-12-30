@@ -7,6 +7,7 @@ from scripts.benchmark_straw_inference import score_event
 from scripts.compare_shared_hits import compare
 from scripts.count_shared_hits import summarize
 from scripts.preprocess_straw_events import encode_event
+from scripts.run_v4_attention_sizes import profiles
 from scripts.shared_hits import convert, merge_hits, truth_rows
 from scripts.sweep_event_thresholds import evaluate
 from src.tracknet.event_inference import EventTrackNETInference
@@ -106,3 +107,15 @@ def test_sweep_and_diagnostic_agree_with_independent_shared_inference():
         infer = EventTrackNETInference(model, threshold=row.threshold)
         expected = np.sum([score_event(e, infer(e), 5) for _, e in hits.groupby("ev_id")], axis=0)
         assert (row.truth_tracks, row.candidates, row.exact_matches) == tuple(expected)
+
+
+def test_all_attention_profiles_train_on_shared_hits():
+    hits, _ = merge_hits(crossings())
+    features, ids, paths = encode_event(hits[hits.ev_id == 0])
+    sizes = list(profiles())
+    assert len({p["parameters"] for p in sizes}) == 5
+    for profile in sizes:
+        model = EventTrackNETModule(hidden_features=profile["hidden"], width=profile["width"])
+        parts = model.losses(dict(hits=features[None], track_ids=ids[None], paths=paths[None]))
+        sum(parts.values()).backward()
+        assert all(p.grad.isfinite().all() for p in model.parameters())

@@ -42,7 +42,8 @@ status "$stage"
 stage=generate_train
 status "$stage"
 "$python" scripts/driftsim_v4.py --config configs/drift_sim_v4_1m.yaml \
-    -o "$run/raw" > "$run/01_generate.log" 2>&1
+    --seed "${TRAIN_SEED:-420031}" -o "$run/raw" > "$run/01_generate.log" 2>&1
+test -s "$run/raw/measurements/hits.tsv"
 
 stage=preprocess
 status "$stage"
@@ -62,9 +63,10 @@ test -s "$checkpoint"
 stage=generate_test
 status "$stage"
 check_revision
-# Use the test seed of the 6.06% precision / 95.74% recall baseline.
+# Default to the test seed of the original baseline.
 "$python" scripts/driftsim_v4.py --config configs/drift_sim_v4_test_100k.yaml \
-    --seed 2026111701 -o "$run/test" > "$run/04_test.log" 2>&1
+    --seed "${TEST_SEED:-2026111701}" -o "$run/test" > "$run/04_test.log" 2>&1
+test -s "$run/test/measurements/hits.tsv"
 
 stage=evaluate
 status "$stage"
@@ -77,6 +79,6 @@ stage=benchmark
 status "$stage"
 check_revision
 "$python" scripts/benchmark_straw_inference.py --checkpoint "$checkpoint" \
-    --device cuda --data "$run/test/output.tsv" --min-hits 5 \
+    --device cuda --data "$run/test/measurements/hits.tsv" --top-k 10 --min-hits 5 \
     --output "$run/evaluation/event_inference.json" > "$run/06_benchmark.log" 2>&1
 status COMPLETED

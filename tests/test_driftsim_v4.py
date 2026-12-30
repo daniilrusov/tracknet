@@ -20,6 +20,20 @@ import driftsim_v4
 
 
 class DriftSimV4Tests(unittest.TestCase):
+    def test_later_crossing_updates_earlier_track_and_resets_at_event_boundary(self):
+        config = driftsim_v4.default_config()
+        config["events"] = 2
+        geometry = driftsim_v3.build_detector_geometry(config["detector"])
+        rng = Mock(spec=random.Random)
+        straight = (100., 0., 1.)
+        closer = (200., math.pi, math.cos(math.atan(2. / 1200.)))
+        rng.uniform.side_effect = (3., 0., 2., *straight, *closer, 3., 0., 1., *straight)
+        rows = [r for r in driftsim_v3.iter_rows(config, geometry, rng, resample_misses=True)
+                if r["station"] == 1]
+        self.assertEqual(len({r["tube_class_id"] for r in rows}), 1)
+        np.testing.assert_allclose([r["x"] for r in rows], [3., 1., 3.])
+        np.testing.assert_allclose([r["dr"] for r in rows], [1., 1., 3.])
+
     def test_short_tracks_are_retried_at_same_vertex_and_four_hits_are_kept(self):
         config = driftsim_v4.default_config()
         config["events"] = 1
@@ -80,8 +94,12 @@ class DriftSimV4Tests(unittest.TestCase):
             )
             tracks = defaultdict(set)
             lengths = Counter()
+            with (output / metadata["measurements"]["file"]).open(encoding="utf-8") as stream:
+                measured = {(r["ev_id"], r["tube_class_id"]): float(r["dr"])
+                            for r in csv.DictReader(stream, delimiter="\t")}
             with (output / "output.tsv").open(newline="", encoding="utf-8") as stream:
                 for row in csv.DictReader(stream, delimiter="\t"):
+                    self.assertAlmostEqual(float(row["dr"]), measured[row["ev_id"], row["tube_class_id"]])
                     tracks[int(row["ev_id"])].add(int(row["tr_id"]))
                     lengths[row["ev_id"], row["tr_id"]] += 1
                     self.assertEqual(float(row["z"]), stations[int(row["station"]) - 1]["z_mm"])

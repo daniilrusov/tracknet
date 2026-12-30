@@ -3,8 +3,8 @@
 # Git commit while the GRU-2 pipeline is still using its original checkout.
 set -Eeuo pipefail
 
-if [[ $# != 3 ]]; then
-    echo "Usage: bash scripts/queue_v4_events.sh <GRU-2 run> <new run> <dev commit>" >&2
+if [[ $# != 3 && ( $# != 4 || ${4:-} != --sizes ) ]]; then
+    echo "Usage: bash scripts/queue_v4_events.sh <GRU-2 run> <new run> <dev commit> [--sizes]" >&2
     exit 2
 fi
 
@@ -35,11 +35,9 @@ stage WAITING "$baseline"
 flock 9
 stage check_baseline
 grep -q ' COMPLETED$' <(tail -n 1 "$baseline/status.txt")
-train_data="$baseline/raw/output.tsv"
-test_data="$baseline/test/output.tsv"
+train_data="$baseline/raw/measurements/hits.tsv"
+test_data="$baseline/test/measurements/hits.tsv"
 tube="$baseline/training/logs/straw_tracknet_v4_1m/version_0/checkpoints/last.ckpt"
-test -s "$train_data"
-test -s "$test_data"
 test -s "$tube"
 test -s "$baseline/evaluation/event_inference.json"
 
@@ -47,7 +45,9 @@ stage checkout
 test "$(git branch --show-current)" = dev
 git diff --quiet HEAD
 # Pin the queued revision even if dev advances or the network goes offline.
-if [[ "$(git ls-remote origin refs/heads/dev | cut -f1)" == "$revision" ]]; then
+if [[ "$(git rev-parse HEAD)" == "$revision" ]]; then
+    echo "Already at $revision"
+elif [[ "$(git ls-remote origin refs/heads/dev | cut -f1)" == "$revision" ]]; then
     git pull --ff-only origin dev || git merge --ff-only "$revision"
 else
     git merge --ff-only "$revision"
@@ -63,12 +63,22 @@ train_args=(
 "$python" -c 'import torch; from src.tracknet.event_training import EventTrackNETModule; assert torch.cuda.is_available()'
 
 stage preprocess
-"$python" scripts/shared_hits.py --data "$train_data" --output "$run/train.tsv"
-"$python" scripts/shared_hits.py --data "$test_data" --output "$run/test.tsv"
-train_data="$run/train.tsv"
-test_data="$run/test.tsv"
+# Older baseline runs only saved crossings or used a different drift rule.
+if [[ "$(cat "$baseline/git_commit.txt")" != "$revision" || ! -s "$train_data" || ! -s "$test_data" ]]; then
+    train_data="$run/train.tsv"
+    test_data="$run/test.tsv"
+    "$python" scripts/shared_hits.py --data "$baseline/raw/output.tsv" --output "$train_data"
+    "$python" scripts/shared_hits.py --data "$baseline/test/output.tsv" --output "$test_data"
+fi
 "$python" scripts/preprocess_straw_events.py --data "$train_data" --output "$run/cache" \
     --validation-split 0.1 --split-seed 42 > "$run/01_preprocess.log" 2>&1
+
+if [[ ${4:-} == --sizes ]]; then
+    stage sizes
+    "$python" scripts/run_v4_attention_sizes.py --run "$run" --test-data "$test_data"
+    stage COMPLETED
+    exit 0
+fi
 
 stage training
 git diff --quiet "$revision"

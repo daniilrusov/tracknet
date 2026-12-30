@@ -303,6 +303,10 @@ def iter_rows(
         vertex_y = rng.uniform(vertex_min, vertex_max)
         track_count = int(rng.uniform(min_tracks, max_tracks))
 
+        # V4 track records reference a single tube measurement per event.
+        # A later accepted particle can be closer to the same wire.
+        event_rows = []
+        minimum_dr = {}
         track_id = 0
         attempts = 0
         while track_id < track_count:
@@ -335,7 +339,7 @@ def iter_rows(
 
             for plane, x, y, z in hits:
                 measurement = plane.measurement(x, y)
-                yield {
+                row = {
                     "schema_version": SCHEMA_VERSION,
                     "ev_id": event_id,
                     "tr_id": track_id,
@@ -359,9 +363,19 @@ def iter_rows(
                     "theta": theta,
                     "charge": charge,
                 }
+                if generator_version == 4:
+                    tube = row["tube_class_id"]
+                    minimum_dr[tube] = min(minimum_dr.get(tube, row["dr"]), row["dr"])
+                    event_rows.append(row)
+                else:
+                    yield row
 
             track_id += 1
             attempts = 0
+
+        for row in event_rows:
+            row["dr"] = minimum_dr[row["tube_class_id"]]
+            yield row
 
 
 def write_data(

@@ -48,6 +48,8 @@ values and hit classifier features.
 V4 writes per-track intersections to `output.tsv` for the original GRU and
 measured hits to `measurements/hits.tsv` for event models. Each event has
 one measurement per `tube_class_id`. Its `dr` is the minimum over all crossings.
+V4 also writes that same minimum to every corresponding track row in `output.tsv`,
+keeping particle coordinates and left/right truth specific to each crossing.
 Measurements are ordered by station and then by tube number within each event.
 All tracks sharing that tube reference the same event-local hit index.
 Self-attention processes stations in ascending order without row position embeddings.
