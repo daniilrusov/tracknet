@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass, field
 from itertools import chain, islice
@@ -28,6 +29,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from scripts.evaluate_straw_checkpoint import GEOMETRY_INPUT_COLUMNS, iter_complete_events, load_model
+from scripts.shared_hits import truth_rows
 from src.tracknet.event_inference import EventTrackNETInference
 from src.tracknet.inference import StrawTrackNETInference
 from src.tracknet.straw_geometry import V3_TUBE_COUNTS
@@ -36,13 +38,10 @@ from src.tracknet.straw_geometry import V3_TUBE_COUNTS
 def score_event(
     event: pd.DataFrame, candidates: list[list[int]], min_hits: int,
 ) -> tuple[int, int, int]:
-    truth = {
-        tuple(sorted(rows))
-        for track_id, rows in event.groupby("tr_id", sort=False).indices.items()
-        if track_id >= 0 and len(rows) >= min_hits
-    }
+    truth = [tuple(rows) for rows in truth_rows(event).values() if len(rows) >= min_hits]
     selected = [tuple(sorted(path)) for path in candidates if len(path) >= min_hits]
-    return len(truth), len(selected), len(truth.intersection(selected))
+    matched = (Counter(truth) & Counter(selected)).values()
+    return len(truth), len(selected), sum(matched)
 
 
 @dataclass
@@ -113,10 +112,12 @@ def benchmark(args: argparse.Namespace) -> dict:
     if device.type not in {"cpu", "cuda"}:
         raise ValueError("Use a CPU or CUDA device for this benchmark.")
 
-    required = {*GEOMETRY_INPUT_COLUMNS, "ev_id", "tr_id"}
+    required = {*GEOMETRY_INPUT_COLUMNS, "ev_id"}
     if args.checkpoint:
         required.add("tube_class_id")
     columns = pd.read_csv(args.data, sep="\t", nrows=0).columns
+    if "tr_ids" not in columns:
+        required.add("tr_id")
     missing = required.difference(columns)
     if missing:
         raise ValueError(f"Test TSV is missing columns: {', '.join(sorted(missing))}.")

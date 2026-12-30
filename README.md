@@ -45,23 +45,32 @@ query the whole event directly. The optional GRU pass refines masks using the
 accepted history. Both passes share the event encoder and its projected keys,
 values and hit classifier features.
 
-Use a separate cache for complete events. The input is one V4 TSV grouped by
-increasing `ev_id`. If you already have a V4 training TSV, reuse it and skip
-generation. The cache builder expects an empty output directory and uses the
+V4 writes per-track intersections to `output.tsv` for the original GRU and
+measured hits to `measurements/hits.tsv` for event models. Each event has
+one measurement per `tube_class_id`. Its `dr` is the arithmetic mean over
+all crossings. The comma-separated `tr_ids` are truth labels only.
+Shared prefixes are supervised once with the union of their valid continuations.
+Once a prefix distinguishes the tracks, only that track's hits are positive.
+The greedy decoder still starts at most one path per first-station hit.
+
+Use a separate cache for complete events in increasing `ev_id` order.
+Passing the original intersections explicitly reproduces the old row-based
+experiment. The cache builder expects an empty output directory and uses the
 same event split as the track pipeline (10% validation, seed 42).
 
 For a small local CPU check, run
 
 ```bash
 python scripts/driftsim_v4.py -n 512 -o outputs/events_smoke_raw
-python scripts/preprocess_straw_events.py --data outputs/events_smoke_raw/output.tsv --output outputs/events_smoke_cache
+python scripts/preprocess_straw_events.py --data outputs/events_smoke_raw/measurements/hits.tsv --output outputs/events_smoke_cache
 python train.py --config-name=train_v4_events_smoke dataset.cache_dir=outputs/events_smoke_cache
 ```
 
-For the GPU profile with the existing V4 training TSV, run
+For the GPU profile with an older V4 training TSV, convert it once before training
 
 ```bash
-python scripts/preprocess_straw_events.py --data outputs/drift_sim_v4_1m/output.tsv --output outputs/drift_sim_v4_events_cache
+python scripts/shared_hits.py --data outputs/drift_sim_v4_1m/output.tsv --output outputs/drift_sim_v4_1m/measurements/hits.tsv
+python scripts/preprocess_straw_events.py --data outputs/drift_sim_v4_1m/measurements/hits.tsv --output outputs/drift_sim_v4_events_cache
 python train.py --config-name=train_v4_events
 ```
 
@@ -95,7 +104,7 @@ Run both checkpoints on the same independent V4 TSV. The benchmark accepts
 either checkpoint separately as well.
 
 ```bash
-python scripts/benchmark_straw_inference.py --data outputs/test_v4_100k/output.tsv \
+python scripts/benchmark_straw_inference.py --data outputs/test_v4_100k/measurements/hits.tsv \
   --checkpoint path/to/tube.ckpt --top-k 10 \
   --attention-checkpoint path/to/attention.ckpt --threshold 0.5 \
   --min-hits 5 --output outputs/track_comparison.json

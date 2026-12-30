@@ -60,9 +60,13 @@ def count_thresholds(ids, rows, probs, thresholds, min_hits):
     length = (ids[:, None, :] == anchor[..., None]).sum(-1)
     same_track = (selected == anchor[..., None]).cumprod(-1).sum(-1)
     possible = (anchor >= 0) & (length >= min_hits) & (same_track >= length)
+    return threshold_counts(bottleneck, bottleneck[possible], length[possible], thresholds, min_hits)
+
+
+def threshold_counts(bottleneck, matched, lengths, thresholds, min_hits):
     # A missing station has score zero. A sentinel also stops every path at 8.
-    scores = np.pad(bottleneck[possible], ((0, 0), (0, 1)))
-    last = length[possible] - 1
+    scores = np.pad(matched, ((0, 0), (0, 1)))
+    last = lengths - 1
     index = np.arange(len(last))
 
     def survivors(values):
@@ -73,18 +77,37 @@ def count_thresholds(ids, rows, probs, thresholds, min_hits):
     return candidates, matches
 
 
-def evaluate(model, frame, thresholds, batch_size, min_hits, device):
+def truth_paths(frame):
+    """Global hit rows indexed by track and station, including shared measurements."""
+    if "tr_ids" in frame:
+        owners = frame.tr_ids.astype(str)
+        shared = owners.str.contains(",").to_numpy()
+        multiple = owners.reset_index(drop=True)[shared].str.split(",").explode()
+        index = np.r_[np.flatnonzero(~shared), multiple.index.to_numpy(dtype=np.int64)]
+        ids = np.r_[owners[~shared].to_numpy(dtype=np.int64), multiple.to_numpy(dtype=np.int64)]
+    else:
+        index = np.arange(len(frame))
+        ids = frame.tr_id.to_numpy(dtype=np.int64)
+    valid = ids >= 0
+    index = index[valid]
+    keys = pd.DataFrame({"event": frame.ev_id.to_numpy()[index], "track": ids[valid]})
+    track = keys.groupby(["event", "track"], sort=False).ngroup().to_numpy(dtype=np.int64)
+    station = frame.station.to_numpy(dtype=np.int64)[index]
+    paths = np.full((track.max(initial=-1) + 1, 8), -1, dtype=np.int64)
+    paths[track, station - 1] = index
+    if (paths >= 0).sum() != len(index):
+        raise ValueError("Expected at most one hit per station per track.")
+    return paths
+
+
+def predict_paths(model, frame, batch_size, device):
+    """Return greedy choices in global row numbers, sorted by first hit."""
     event = frame.ev_id.to_numpy()
     if not len(event) or np.any(event[1:] < event[:-1]):
         raise ValueError("Expected nonempty test data in increasing ev_id order.")
     features = frame[HIT_COLUMNS].to_numpy(dtype=np.float32)
-    ids = frame.tr_id.to_numpy(dtype=np.int64)
-    truth_sizes = frame.loc[ids >= 0].groupby(["ev_id", "tr_id"]).size()
-    truth = int((truth_sizes >= min_hits).sum())
-    if not truth:
-        raise ValueError("No eligible truth tracks.")
     offsets = np.r_[0, np.flatnonzero(event[1:] != event[:-1]) + 1, len(event)]
-    counts = np.zeros((2, len(thresholds)), dtype=np.int64)
+    paths, scores = [np.empty((0, 8), dtype=np.int64)], [np.empty((0, 8), dtype=np.float32)]
     for first in tqdm(range(0, len(offsets) - 1, batch_size), unit="batch"):
         bounds = offsets[first:first + batch_size + 1]
         lengths = np.diff(bounds)
@@ -102,9 +125,27 @@ def evaluate(model, frame, thresholds, batch_size, min_hits, device):
         anchors[np.arange(width) >= starts.sum(1)[:, None]] = -1
         rows, probs = rollout(model, torch.as_tensor(x, device=device),
                               torch.as_tensor(anchors, dtype=torch.long, device=device))
-        labels = np.where(valid, ids[indices], -1)
-        counts += count_thresholds(labels, rows, probs, thresholds.astype(np.float32), min_hits)
-    candidates, matches = counts
+        b, a = np.where(anchors >= 0)
+        paths.append(indices[b[:, None], rows[b, a]])
+        scores.append(probs[b, a])
+    return np.concatenate(paths), np.minimum.accumulate(np.concatenate(scores), axis=1)
+
+
+def evaluate(model, frame, thresholds, batch_size, min_hits, device):
+    paths = truth_paths(frame)
+    paths = paths[(paths >= 0).sum(1) >= min_hits]
+    truth = len(paths)
+    if not truth:
+        raise ValueError("No eligible truth tracks.")
+    rows, scores = predict_paths(model, frame, batch_size, device)
+    # One greedy prediction per anchor. Identical truth paths count separately
+    # for recall but that prediction can match only one of them.
+    paths = np.unique(paths[paths[:, 0] >= 0], axis=0)
+    index = np.searchsorted(rows[:, 0], paths[:, 0])
+    length = (paths >= 0).sum(1)
+    possible = (rows[index] == paths).cumprod(1).sum(1) == length
+    candidates, matches = threshold_counts(scores, scores[index[possible]], length[possible],
+                                           thresholds.astype(np.float32), min_hits)
     return pd.DataFrame({
         "threshold": thresholds, "truth_tracks": truth, "candidates": candidates,
         "exact_matches": matches, "false_positives": candidates - matches,
@@ -122,7 +163,11 @@ def validation_frame(cache):
         valid = hits[..., 4] != 0
         part = pd.DataFrame(hits[valid], columns=HIT_COLUMNS)
         part["ev_id"] = np.repeat(batch["event_ids"].numpy(), valid.sum(axis=1))
-        part["tr_id"] = batch["track_ids"].numpy()[valid]
+        ids = batch["track_ids"].numpy()[valid]
+        if ids.ndim == 2:
+            part["tr_ids"] = [",".join(map(str, row[row >= 0])) or "-1" for row in ids]
+        else:
+            part["tr_id"] = ids
         parts.append(part)
     return pd.concat(parts, ignore_index=True)
 
@@ -146,7 +191,8 @@ def main():
     if args.validation_cache:
         frame = validation_frame(args.validation_cache)
     else:
-        frame = pd.read_csv(args.data, sep="\t", usecols=["ev_id", "tr_id", *HIT_COLUMNS])
+        keep = {"ev_id", "tr_id", "tr_ids", *HIT_COLUMNS}
+        frame = pd.read_csv(args.data, sep="\t", usecols=keep.__contains__)
     thresholds = np.r_[1e-6, 1e-5, 1e-4, 0.0005, np.arange(1, 1000) / 1000]
     result = evaluate(model, frame, thresholds, args.batch_size, args.min_hits, args.device)
     result.to_csv(args.output_dir / "precision_recall.csv", index=False)

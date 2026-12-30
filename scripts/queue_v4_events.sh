@@ -63,6 +63,10 @@ train_args=(
 "$python" -c 'import torch; from src.tracknet.event_training import EventTrackNETModule; assert torch.cuda.is_available()'
 
 stage preprocess
+"$python" scripts/shared_hits.py --data "$train_data" --output "$run/train.tsv"
+"$python" scripts/shared_hits.py --data "$test_data" --output "$run/test.tsv"
+train_data="$run/train.tsv"
+test_data="$run/test.tsv"
 "$python" scripts/preprocess_straw_events.py --data "$train_data" --output "$run/cache" \
     --validation-split 0.1 --split-seed 42 > "$run/01_preprocess.log" 2>&1
 

@@ -10,6 +10,21 @@ from .event_model import EventHitSelector, membership_targets
 from .model import StrawTrackNET
 
 
+def prefix_targets(paths, hit_count):
+    """Union of all compatible tracks, with one loss term per distinct prefix."""
+    # [batch, track, other track, prefix length]. Once two paths diverge,
+    # sharing a later hit must not make their histories equivalent again.
+    rows = paths[..., :-1]
+    same = (rows[:, :, None] == rows[:, None, :]).cumprod(-1).bool()
+    index = torch.arange(paths.size(1), device=paths.device)
+    earlier = index[:, None] > index
+    unique = (rows >= 0) & ~(same & earlier[..., None]).any(2)
+    members = paths.new_zeros((*paths.shape[:2], hit_count + 1), dtype=torch.float32)
+    members.scatter_(2, paths + 1, 1.)
+    labels = same.permute(0, 3, 1, 2).float() @ members[:, None, :, 1:]
+    return labels.transpose(1, 2) > 0, unique
+
+
 def masked_bce(logits, labels, valid, positive_weight):
     # Padding has -inf logits. Remove it before BCE, including for empty masks.
     scores = logits.masked_fill(~valid, 0).float()
@@ -68,8 +83,14 @@ class EventTrackNETModule(pl.LightningModule):
         local, memory = self.encode_event(hits)
         anchors = paths[..., 0]
         start = self.selector.start_tracks(memory, anchors)
-        labels = membership_targets(batch["track_ids"], anchors[..., None])
-        valid = (anchors[..., None] >= 0) & (station[:, None, :] > 1)
+        if batch["track_ids"].ndim == 3:
+            targets, unique = prefix_targets(paths, hits.size(1))
+            labels, refined_labels = targets[:, :, 0], targets[:, :, 1:]
+        else:
+            labels = membership_targets(batch["track_ids"], anchors[..., None])
+            refined_labels = labels[:, :, None, :]
+            unique = paths[..., :-1] >= 0
+        valid = unique[..., :1] & (station[:, None, :] > 1)
         initial_loss = masked_bce(start, labels, valid, self.pos_weight)
 
         # One causal GRU pass covers all true prefixes of lengths 2..7.
@@ -83,12 +104,12 @@ class EventTrackNETModule(pl.LightningModule):
         ends = rows[..., 1:]
         last_station = station[events, ends.clamp_min(0)]
         delta = station[:, None, None, :] - last_station[..., None]
-        future = (ends[..., None] >= 0) & (delta > 0)
-        refinement_loss = masked_bce(refined, labels[:, :, None, :], future, self.pos_weight)
+        future = unique[..., 1:, None] & (delta > 0)
+        refinement_loss = masked_bce(refined, refined_labels, future, self.pos_weight)
 
         if metrics:
             self._log_hit_metrics("start", start, labels, valid)
-            self._log_hit_metrics("next", refined, labels[:, :, None, :], future & (delta == 1))
+            self._log_hit_metrics("next", refined, refined_labels, future & (delta == 1))
 
         losses = {"start": initial_loss, "refine": refinement_loss}
         if self.hparams.negative_weight:

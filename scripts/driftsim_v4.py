@@ -3,10 +3,13 @@
 
 from pathlib import Path
 
+import yaml
+
 if __package__:
-    from . import driftsim_v3
+    from . import driftsim_v3, shared_hits
 else:
     import driftsim_v3
+    import shared_hits
 
 
 GENERATOR_VERSION = 4
@@ -27,6 +30,15 @@ def main() -> None:
     config = driftsim_v3.normalize_config(config, args)
     config["generator_version"] = GENERATOR_VERSION
     driftsim_v3.generate(config, resample_misses=True)
+    root = Path(config["output_dir"])
+    measured = root / "measurements" / "hits.tsv"
+    count = shared_hits.convert(root / config["data_filename"], measured)
+    path = root / config["metadata_filename"]
+    metadata = yaml.safe_load(path.read_text(encoding="utf-8"))
+    metadata["measurements"] = dict(file="measurements/hits.tsv", rows=count,
+                                    key=shared_hits.KEY, dr="mean", owners="tr_ids")
+    driftsim_v3.save_yaml(path, metadata)
+    print(f"Measured hits: {count} in {measured}")
 
 
 if __name__ == "__main__":
