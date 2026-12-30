@@ -30,6 +30,25 @@ def selected(paths, scores, threshold):
     return np.where(scores >= threshold, paths, -1)[scores[:, 4] >= threshold]
 
 
+def context_recall(tubes, predictions, shared, hit_events):
+    """Split by truth sharing, keeping unchanged tracks in affected events separate."""
+    affected = np.isin(hit_events[tubes[:, 0]], hit_events[shared])
+    direct = np.r_[shared, False][tubes].any(1)
+    groups = {"clean_event": ~affected, "only_neighbors": affected & ~direct, "shared": direct}
+    # Reuse the one-to-one assignment across groups. Equal hit sequences
+    # always belong to the same group, including identical truth tracks.
+    all_paths = [tubes, *predictions.values()]
+    keys, inverse = np.unique(np.concatenate(all_paths), axis=0, return_inverse=True)
+    labels = np.split(inverse.ravel(), np.cumsum(list(map(len, all_paths)))[:-1])
+    truth = np.bincount(labels[0], minlength=len(keys))
+    output = {name: {"truth": int(mask.sum())} for name, mask in groups.items()}
+    for name, rows in zip(predictions, labels[1:]):
+        matches = np.minimum(truth, np.bincount(rows, minlength=len(keys)))
+        for group, mask in groups.items():
+            output[group][name] = int(matches[np.unique(labels[0][mask])].sum())
+    return output
+
+
 def analyze(hits, truth, paths, scores, threshold):
     # Each eligible truth track sees the one prediction from its first tube.
     # For shared starts assign that prediction to the longest matching prefix,
@@ -90,8 +109,17 @@ def compare(model, frame, batch_size, device, threshold):
     old = selected(original, raw_scores, threshold)
     report["original"] = exact_counts(eligible, old)
     report["rescored"] = exact_counts(tubes, lookup[old])
+    # Diagnostic control only. Change dr while preserving row multiplicities.
+    averaged = frame.assign(dr=hits.dr.to_numpy()[mapping])
+    repeated, repeated_scores = predict_paths(model, averaged, batch_size, device)
+    same_dr = lookup[selected(repeated, repeated_scores, threshold)]
+    report["mean_dr_only"] = exact_counts(tubes, same_dr)
     paths, scores = predict_paths(model, hits, batch_size, device)
-    report["merged"] = exact_counts(tubes, selected(paths, scores, threshold))
+    merged = selected(paths, scores, threshold)
+    report["merged"] = exact_counts(tubes, merged)
+    report["by_context"] = context_recall(
+        tubes, dict(rescored=lookup[old], mean_dr_only=same_dr, merged=merged),
+        shared, hits.ev_id.to_numpy())
     report["merged_at_half"] = exact_counts(tubes, selected(paths, scores, .5))
     report.update(analyze(hits, tubes, paths, scores, threshold))
     assert sum(report["missed"].values()) == len(tubes) - report["merged"]["matched"]
