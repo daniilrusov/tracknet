@@ -75,14 +75,17 @@ def _batch():
     }
 
 
-def test_losses_share_encoder_and_ignore_padding():
-    model = EventTrackNETModule(hidden_features=16, width=16)
+@pytest.mark.parametrize("depth", [1, 3])
+def test_losses_share_encoder_and_ignore_padding(depth):
+    model = EventTrackNETModule(hidden_features=16, width=16, encoder_layers=depth)
     batch = _batch()
     calls = []
-    hook = model.selector.encoder.register_forward_hook(lambda *args: calls.append(1))
+    layers = [model.selector.encoder, *model.selector.extra_encoders]
+    hooks = [layer.register_forward_hook(lambda module, *_: calls.append(module)) for layer in layers]
     parts = model.losses(batch)
-    hook.remove()
-    assert calls == [1]
+    for hook in hooks:
+        hook.remove()
+    assert calls == layers and len(set(calls)) == depth
     assert all(v.isfinite() and v > 0 for v in parts.values())
     sum(parts.values()).backward()
     for param in model.parameters():

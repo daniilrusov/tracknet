@@ -114,8 +114,14 @@ def test_all_attention_profiles_train_on_shared_hits():
     features, ids, paths = encode_event(hits[hits.ev_id == 0])
     sizes = list(profiles())
     assert len({p["parameters"] for p in sizes}) == 5
-    for profile in sizes:
-        model = EventTrackNETModule(hidden_features=profile["hidden"], width=profile["width"])
+    larger = list(profiles(larger=True))
+    assert len({p["parameters"] for p in larger}) == 9
+    assert min(p["parameters"] for p in larger) > max(p["parameters"] for p in sizes)
+    for profile in sizes + larger:
+        model = EventTrackNETModule(hidden_features=profile["hidden"], width=profile["width"],
+                                    num_heads=profile["heads"], num_layers=profile["gru_layers"],
+                                    encoder_layers=profile["encoder_layers"])
+        assert sum(p.numel() for p in model.parameters() if p.requires_grad) == profile["parameters"]
         parts = model.losses(dict(hits=features[None], track_ids=ids[None], paths=paths[None]))
         sum(parts.values()).backward()
         assert all(p.grad.isfinite().all() for p in model.parameters())

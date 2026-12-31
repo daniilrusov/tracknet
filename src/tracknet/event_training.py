@@ -37,7 +37,8 @@ def masked_bce(logits, labels, valid, positive_weight):
 class EventTrackNETModule(pl.LightningModule):
     def __init__(self, hidden_features=256, num_layers=2, width=128, num_heads=4,
                  learning_rate=0.0003, positive_weight=1.0, negative_weight=0.25,
-                 threshold=0.5, continuous_feature_center=(0., 0., 1320., 2.5)):
+                 threshold=0.5, continuous_feature_center=(0., 0., 1320., 2.5),
+                 encoder_layers=1):
         super().__init__()
         if not 0 < threshold < 1 or positive_weight <= 0 or negative_weight < 0:
             raise ValueError("Invalid hit threshold or loss weights.")
@@ -51,7 +52,7 @@ class EventTrackNETModule(pl.LightningModule):
         # Reuse the original local hit embedding and GRU only.
         self.backbone.tube_classifier = nn.Identity()
         self.selector = EventHitSelector(
-            self.backbone.rnn_input_features, hidden_features, width, num_heads
+            self.backbone.rnn_input_features, hidden_features, width, num_heads, encoder_layers
         )
         self.register_buffer("pos_weight", torch.tensor(float(positive_weight)))
         self.hit_metrics = nn.ModuleDict({

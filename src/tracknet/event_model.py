@@ -28,17 +28,24 @@ class EventHitSelector(nn.Module):
     """
 
     def __init__(self, hit_features: int, track_features: int, width: int = 128,
-                 num_heads: int = 4):
+                 num_heads: int = 4, encoder_layers: int = 1):
         super().__init__()
         if num_heads < 1 or width < 1 or width % num_heads:
             raise ValueError("width must be positive and divisible by num_heads.")
+        if encoder_layers < 1:
+            raise ValueError("At least one event encoder layer is required.")
         self.num_heads = num_heads
         self.embed = nn.Linear(hit_features, width)
-        # No row position encoding: the simulator can store hits grouped by truth.
-        self.encoder = nn.TransformerEncoderLayer(
-            width, num_heads, dim_feedforward=4 * width,
-            dropout=0.0, activation="gelu", batch_first=True,
-        )
+        def make_layer():
+            return nn.TransformerEncoderLayer(
+                width, num_heads, dim_feedforward=4 * width,
+                dropout=0.0, activation="gelu", batch_first=True,
+            )
+
+        # Preserve the original encoder.* checkpoint keys and initialize each
+        # additional layer independently. All layers run once per event batch.
+        self.encoder = make_layer()
+        self.extra_encoders = nn.ModuleList(make_layer() for _ in range(encoder_layers - 1))
         self.key_value = nn.Linear(width, 2 * width)
         self.hit_head = nn.Linear(width, width + 1)
         self.query = nn.Linear(track_features, width)
@@ -61,15 +68,20 @@ class EventHitSelector(nn.Module):
         if not valid.any(dim=1).all():
             raise ValueError("Each event must have at least one real hit.")
         x = self.embed(hits.masked_fill(~valid[..., None], 0))
-        if stations is None:
-            encoded = self.encoder(x, src_key_padding_mask=~valid)
-        else:
+        if stations is not None:
             # Older caches and caller-provided events can use arbitrary row order.
             # Keep padding last and restore indices before looking up anchors or labels.
             order = stations.masked_fill(~valid, 9).argsort(dim=1, stable=True)
             rows = order.unsqueeze(-1).expand_as(x)
-            ordered = self.encoder(x.gather(1, rows), src_key_padding_mask=~valid.gather(1, order))
-            encoded = torch.empty_like(ordered).scatter_(1, rows, ordered)
+            x = x.gather(1, rows)
+            padding = ~valid.gather(1, order)
+        else:
+            padding = ~valid
+        encoded = self.encoder(x, src_key_padding_mask=padding)
+        for layer in self.extra_encoders:
+            encoded = layer(encoded, src_key_padding_mask=padding)
+        if stations is not None:
+            encoded = torch.empty_like(encoded).scatter_(1, rows, encoded)
         keys, values = self.key_value(encoded).chunk(2, dim=-1)
         scores = self.hit_head(encoded)
         return EventMemory(
